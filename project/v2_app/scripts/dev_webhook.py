@@ -1,7 +1,10 @@
-"""開発用Botの webhook を、手元のトンネルのURLに貼り替える。
+"""開発用Botの webhook を、手元のトンネルに繋ぎ直す。
 
-  docker compose -f docker/v2.local.yml up -d
+  # これ1つで全部やる（トンネルを作り直し → URL → webhook → app 起動）
   python3 project/v2_app/scripts/dev_webhook.py
+
+  # トンネルは触らず、いまの URL に貼り直すだけ
+  python3 project/v2_app/scripts/dev_webhook.py --keep-tunnel
 
   # いま貼ってある先を見るだけ
   python3 project/v2_app/scripts/dev_webhook.py --info
@@ -14,10 +17,22 @@
 **手元で動かす。** コンテナの中からは docker のログを読めないため。
 標準ライブラリだけで動く（pip install は不要）。
 
-仕組み:
-  ① cloudflared（tunnel サービス）のログから公開URLを取る
-  ② env/v2.dev.env のトークンで setWebhook を叩く
-  ③ getWebhookInfo で貼れたか確認する
+既定の動作:
+  ① tunnel を**作り直す**（クイックトンネルは放置すると失効する。
+     ログに `Unauthorized: Tunnel not found` が出続け、コンテナは
+     `running` のままなので `docker compose ps` では気づけない）
+  ② cloudflared のログから公開URLを取る
+  ③ 🔴 **そのホスト名が DNS に載るまで待つ**（下記）
+  ④ env/v2.dev.env のトークンで setWebhook を叩く
+  ⑤ app を起動して getWebhookInfo で確認する
+
+🔴 **③を飛ばすと詰まる**（2026-12-03 に実際に起きた）。
+   クイックトンネルは作成直後、まだ公開DNSに載っていない。
+   そこへ setWebhook を叩くと Telegram 側の DNS が
+   「存在しない」をキャッシュし（ネガティブキャッシュ）、
+   **以後そのホスト名では何度やっても失敗する。**
+   待つより新しいホスト名を取り直す方が速い、という詰み方になる。
+   だから**載ったことを確認してから1回だけ叩く。**
 
 ⚠️ **本番のBotを触らないための防御が2つ入っている。**
    1. 読む env ファイルは **env/v2.dev.env だけ**（本番は読まない）
@@ -30,8 +45,10 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,6 +63,11 @@ COMPOSE = REPO_ROOT / "docker" / "v2.local.yml"
 WEBHOOK_PATH = "/telegram/v2/webhook"
 TUNNEL_SERVICE = "tunnel"
 URL_PATTERN = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
+# URL がログに出るまで / DNS に載るまでの待ち方。
+# ⚠️ 長く待つより作り直した方が速いので、上限は短くしてある
+URL_TRIES, URL_WAIT = 20, 3.0
+DNS_TRIES, DNS_WAIT = 25, 3.0
 
 
 def read_env(path: Path) -> Dict[str, str]:
@@ -62,27 +84,60 @@ def read_env(path: Path) -> Dict[str, str]:
     return out
 
 
+def compose(*args: str, timeout: int = 180) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["docker", "compose", "-f", str(COMPOSE), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def recreate_tunnel() -> bool:
+    """tunnel を作り直して、新しいホスト名を取れる状態にする。
+
+    ⚠️ **app は作り直さない。** 作り直すと `--reload` の監視が入れ替わる
+    だけで得が無く、起動を待つ時間が増える。
+    """
+    print("tunnel を作り直しています…")
+    res = compose("up", "-d", "--force-recreate", TUNNEL_SERVICE)
+    if res.returncode != 0:
+        print("失敗:", (res.stderr or res.stdout).strip()[:300])
+        return False
+    return True
+
+
 def tunnel_url() -> Optional[str]:
     """cloudflared のログから公開URLを取る。
 
     クイックトンネルはURLをログに出すだけで、APIが無い。
     """
-    try:
-        res = subprocess.run(
-            ["docker", "compose", "-f", str(COMPOSE), "logs", TUNNEL_SERVICE],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except Exception as e:
-        print(f"docker compose logs に失敗: {e}")
-        return None
+    for _ in range(URL_TRIES):
+        res = compose("logs", TUNNEL_SERVICE, timeout=30)
+        found = URL_PATTERN.findall(res.stdout + res.stderr)
+        if found:
+            # 再起動していると複数出る。**最後のものが今のURL**
+            return found[-1]
+        time.sleep(URL_WAIT)
+    return None
 
-    found = URL_PATTERN.findall(res.stdout + res.stderr)
-    if not found:
-        return None
-    # 再起動していると複数出る。**最後のものが今のURL**
-    return found[-1]
+
+def wait_for_dns(host: str) -> bool:
+    """🔴 ホスト名が DNS に載るまで待つ。**setWebhook の前に必ず通す。**
+
+    載る前に Telegram へ渡すと、向こうの DNS が「存在しない」を
+    キャッシュして、**そのホスト名では以後ずっと失敗する。**
+    """
+    print(f"DNS に載るのを待っています（{host}）…")
+    for i in range(DNS_TRIES):
+        try:
+            socket.getaddrinfo(host, 443)
+            print(f"  載りました（約 {int(i * DNS_WAIT)} 秒）")
+            return True
+        except socket.gaierror:
+            time.sleep(DNS_WAIT)
+    print("  🔴 載りませんでした。もう一度実行して新しいホスト名を取ってください。")
+    return False
 
 
 def call(token: str, method: str, **params) -> dict:
@@ -110,6 +165,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--info", action="store_true", help="貼ってある先を見るだけ")
     parser.add_argument("--delete", action="store_true", help="webhook を外す")
+    parser.add_argument(
+        "--keep-tunnel",
+        action="store_true",
+        help="tunnel を作り直さず、いまの URL に貼り直すだけ",
+    )
     args = parser.parse_args()
 
     dev = read_env(DEV_ENV)
@@ -145,13 +205,24 @@ def main() -> int:
         print("削除:", "成功" if res.get("ok") else res)
         return 0 if res.get("ok") else 1
 
-    url = tunnel_url()
-    if not url:
-        print("トンネルのURLが見つかりません。")
-        print("  docker compose -f docker/v2.local.yml up -d")
-        print("  で tunnel サービスを起動し、10秒ほど待ってから再実行してください。")
+    # --- ① tunnel を作り直す ---
+    if not args.keep_tunnel and not recreate_tunnel():
         return 1
 
+    # --- ② URL を取る ---
+    url = tunnel_url()
+    if not url:
+        print("トンネルのURLが見つかりません。tunnel のログを見てください:")
+        print(f"  docker compose -f {COMPOSE} logs --tail 20 {TUNNEL_SERVICE}")
+        return 1
+
+    host = urllib.parse.urlparse(url).hostname or ""
+
+    # --- ③ 🔴 DNS に載るまで待つ（ここを飛ばすと詰む）---
+    if not wait_for_dns(host):
+        return 1
+
+    # --- ④ 載った直後に叩く ---
     target = url + WEBHOOK_PATH
     print(f"貼り先: {target}")
 
@@ -167,9 +238,21 @@ def main() -> int:
     res = call(token, "setWebhook", **params)
     if not res.get("ok"):
         print("失敗:", res.get("description"))
+        if "resolve host" in (res.get("description") or ""):
+            print()
+            print("🔴 Telegram 側の DNS がまだ追いついていません。")
+            print("   **同じホスト名で粘らず、もう一度このスクリプトを実行**して")
+            print("   新しいホスト名を取ってください（その方が速い）。")
         return 1
 
-    print("登録しました\n")
+    print("登録しました")
+
+    # --- ⑤ app を起動して確認 ---
+    print("app を起動しています…")
+    up = compose("up", "-d", "app")
+    if up.returncode != 0:
+        print("⚠️ app の起動に失敗:", (up.stderr or up.stdout).strip()[:300])
+    print()
     return show_info(token)
 
 

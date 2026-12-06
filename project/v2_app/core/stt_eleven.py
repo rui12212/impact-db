@@ -19,6 +19,7 @@ import os
 from typing import List, Optional
 
 from v2_app.core import config
+from v2_app.core import lang as lang_mod
 
 # ⚠️ 前処理（ffmpeg）とチャンク分割を stt_gemini から借りている。
 # **私的な名前（_ 付き）を他モジュールから使うのは本来よくない。**
@@ -54,8 +55,21 @@ def _client():
     return _client_cache
 
 
-def transcribe(file_path: str, chunks: Optional[List[tuple]] = None) -> str:
+# やり直しで強制する言語。ElevenLabs は **ISO-639-3**（`km` ではなく `khm`）。
+# 🔴 タイ語と誤認されるのは**クメール語だけ**。日本語や英語がタイ文字で
+# 出ることはないので、やり直しはクメール語に寄せてよい
+FORCE_LANG = "khm"
+
+
+def transcribe(
+    file_path: str,
+    chunks: Optional[List[tuple]] = None,
+    language: str = "",
+) -> str:
     """**話されている言語のまま**文字起こしする。
+
+    `language` を渡すと**その言語を強制する**（ISO-639-3）。
+    🔴 通常は渡さない。**誤認のやり直しのためだけにある**（→ `run`）。
 
     🔴 **`language_code` を渡さない**（2026-11-23）。V1 の
     `core/audio/stt_translate.py:331` は `language_code="khm"` を渡していて、
@@ -78,6 +92,8 @@ def transcribe(file_path: str, chunks: Optional[List[tuple]] = None) -> str:
                 model_id=MODEL,
                 diarize=False,
                 tag_audio_events=False,
+                # ⚠️ 空文字を渡さない。渡すと「指定した」と見なされる
+                **({"language_code": language} if language else {}),
             )
         text = (getattr(res, "text", "") or "").strip()
         if text:
@@ -93,12 +109,35 @@ def run(file_path: str) -> tuple:
 
     返り値の3番目は常に `""`（言語の判定をしないため。stt_gemini と同じ）。
     同期処理なので、呼ぶ側で別スレッドに逃がす（core/stt.py）。
+
+    🔴 **文字体系を見張って、誤認ならやり直す**（2026-12-07追加）。
+    クメール語が**タイ語として起こされる**ことがあった。
+    `language_code` は1言語しか取れないので事前に防げない（→ `lang.looks_unsupported`）。
+
+    ⚠️ **やり直しは前処理をやり直さない。** `chunks` を使い回すので、
+    増えるのは ElevenLabs の呼び出しだけ（ffmpeg・ノイズ低減・VAD は
+    音声1件につき1回のまま）。**通常の経路は1回も増えない。**
     """
     chunks, wav = _prepare(file_path)
     try:
         original = transcribe(file_path, chunks=chunks)
         if not original:
             return "", "", ""
+
+        if lang_mod.looks_unsupported(original):
+            # 🔴 **必ずログに残す。** 静かにやり直すと、誤認が
+            # どれくらい起きているのかが分からなくなる
+            log.warning(
+                "対応外の文字体系を検出。%s を強制してやり直す: %r",
+                FORCE_LANG, original[:60],
+            )
+            retried = transcribe(file_path, chunks=chunks, language=FORCE_LANG)
+            if retried:
+                original = retried
+            else:
+                # やり直しが空なら、誤認でも元の文字起こしを残す。
+                # **記録が消えるより、間違った言語で残る方がまし**
+                log.warning("やり直しが空だったので元の文字起こしを使う")
 
         english = translate_to_en(original)
         return original, english, ""

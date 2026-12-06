@@ -54,6 +54,7 @@ TEXTS: Dict[str, Dict[str, str]] = {
 
 # route のキー と 表示名。キーは apps/registry.py の ROUTES と一致させる
 MODES: List[Tuple[str, str, str]] = [
+    ("memo",              "Quick Memo",        "កំណត់ត្រាលឿន"),
     ("reflection",        "Daily Reflection",  "ការឆ្លុះបញ្ចាំងប្រចាំថ្ងៃ"),
     ("practice",          "Practice Example",  "ឧទាហរណ៍នៃការអនុវត្ត"),
     ("lesson_study",      "Lesson Study",      "ការសិក្សាបទបង្រៀន"),
@@ -94,6 +95,28 @@ def start_keyboard() -> dict:
 
 def is_start_button(text: str) -> bool:
     return text.strip() == START_LABEL
+
+# Quick Memo をやめるボタン（2026-12-03追加）。
+FINISH_EN = "Finish"
+FINISH_KM = "បញ្ចប់"
+FINISH_LABEL = label(FINISH_EN, FINISH_KM)
+
+def finish_keyboard() -> dict:
+    return telegram.reply_keyboard([[FINISH_LABEL]])
+
+def is_finish_button(text: str) -> bool:
+    return text.strip() == FINISH_LABEL
+
+def _entry_markup(route:str) -> Optional[dict]:
+    """モードに入った1通に付けるリプライキーボード。
+    🔴 **この1通が、リプライキーボードを操作できる唯一の機会。**"""
+
+    if route == "memo":
+        return finish_keyboard()
+    if route == "settings":
+        return None
+    
+    return telegram.remove_reply_keyboard()
 
 
 async def show(inc: Incoming, user: Dict[str, Any]) -> None:
@@ -202,9 +225,7 @@ async def _start_mode(inc: Incoming, route: str) -> None:
     await telegram.send_message(
         inc.chat_id,
         text,
-        reply_markup=(
-            None if route == "settings" else telegram.remove_reply_keyboard()
-        ),
+        reply_markup=_entry_markup(route)
     )
     if prompt:
         session.append_history(route, inc.telegram_id, "assistant", prompt)

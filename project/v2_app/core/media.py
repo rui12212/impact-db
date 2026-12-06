@@ -10,6 +10,10 @@ from typing import Optional
 import boto3
 import httpx
 from botocore.client import Config
+import logging
+
+log = logging.getLogger("impactdb.v2")
+DOWNLOAD_TRIES = 3
 
 from v2_app.core.config import (
     R2_ACCESS_KEY_ID,
@@ -146,11 +150,27 @@ async def upload_from_url(
     content_type: str = "application/octet-stream",
 ) -> str:
     """TelegramのファイルURLから落として、R2に置いて公開URLを返す。"""
-    async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT) as client:
-        res = await client.get(url)
-        res.raise_for_status()
-        data = res.content
-
+    data = b""
+    last: Optional[Exception] = None
+    for attempt in range(1, DOWNLOAD_TRIES + 1):
+        try:
+            async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT) as client:
+              res = await client.get(url)
+              res.raise_for_status()
+              data = res.content
+            break
+        except Exception as e:
+            last = e
+            if attempt == DOWNLOAD_TRIES:
+                break
+            wait = 2** attempt
+            log.warning(
+                "Telegaramからの通信に失敗(%d/%d), %d秒後に再試行: %s",
+                attempt, DOWNLOAD_TRIES, wait, e
+            )
+            await asyncio.sleep(wait)
+    if not data:
+        raise RuntimeError(f"Telegramからの取得に失敗しました:{last}")
     key = make_object_key(app, telegram_id, kind, file_name or url, content_type)
     return await upload_bytes(data, key, content_type)
 

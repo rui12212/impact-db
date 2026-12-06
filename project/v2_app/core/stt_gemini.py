@@ -43,6 +43,11 @@ CHUNK_MS = 300_000
 # （core/audio/stt_chunking.py の `s = e - overlap_ms`）
 OVERLAP_MS = 0
 
+# やり直しで強制する言語。Gemini はプロンプトに言語名を入れるので
+# ここは**内部のコード**（`lang.NAMES` が英語名に変える）。
+# 🔴 タイ語と誤認されるのは**クメール語だけ**なのでクメール語に寄せる
+FORCE_LANG = "km"
+
 DETECT_PROMPT = (
     "Listen to this audio and identify the language. "
     "Reply with ONLY one of these codes and nothing else: "
@@ -202,9 +207,16 @@ def detect_lang(file_path: str, chunks: Optional[List[tuple]] = None) -> str:
 
 
 def transcribe(
-    file_path: str, chunks: Optional[List[tuple]] = None
+    file_path: str,
+    chunks: Optional[List[tuple]] = None,
+    language: str = "",
 ) -> str:
     """**話されている言語のまま**文字起こしする。
+
+    `language` を渡すと**その言語を強制する**（`'km'` などのコード）。
+    🔴 通常は渡さない。**誤認のやり直しのためだけにある**（→ `run`）。
+    言語の強制は 2026-11-23 に一度やめている（混在音声が崩れた）ので、
+    **常用に戻さない。**
 
     ⚠️ **言語を指定しない**（2026-11-23変更）。以前は detect_lang が
     最初の30秒で決めた1言語を全体に強制していたため、**クメール語と
@@ -227,6 +239,13 @@ def transcribe(
         "Output ONLY the transcription. "
         "Do not add timestamps, headings, notes or any preamble."
     )
+
+    if language:
+        # やり直しの時だけ。1言語に寄せる
+        prompt += (
+            f" This audio is spoken in {lang_mod.name(language)}. "
+            f"Transcribe it as {lang_mod.name(language)} only."
+        )
 
     parts: List[str] = []
     for chunk_path, _start, _end in (
@@ -325,6 +344,20 @@ def run(file_path: str) -> tuple:
         if not original:
             # ⚠️ 3つ返す。transcribe_with_lang が3つで受けている
             return "", "", ""
+
+        # 🔴 **文字体系の見張り**（2026-12-07追加）。stt_eleven と**同じ形**。
+        # 片方だけに入れると、`V2_STT_PROVIDER` を切り替えた瞬間に
+        # 保護が消える。→ lang.looks_unsupported
+        if lang_mod.looks_unsupported(original):
+            log.warning(
+                "対応外の文字体系を検出。%s を強制してやり直す: %r",
+                FORCE_LANG, original[:60],
+            )
+            retried = transcribe(file_path, chunks=chunks, language=FORCE_LANG)
+            if retried:
+                original = retried
+            else:
+                log.warning("やり直しが空だったので元の文字起こしを使う")
 
         english = translate_to_en(original)
         return original, english, ""

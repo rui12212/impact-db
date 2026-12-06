@@ -13,6 +13,7 @@ Handler = Callable[..., Any]
 # route キー → パッケージ名。
 # キーは router/menu.py の MODES と一致させる（テストで確認している）
 _SPECS: Dict[str, str] = {
+    "memo": "v2_app.apps.memo",
     "reflection": "v2_app.apps.reflection",
     "practice": "v2_app.apps.practice",
     "lesson_study": "v2_app.apps.lesson_study",

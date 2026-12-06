@@ -166,7 +166,9 @@ async def handle(inc: Incoming, user: Dict[str, Any]) -> None:
         if data == MENU_DONE:
             session.clear_session(ROUTE, inc.telegram_id)
             # モード選択は出さない。設定を閉じたら終わり（2026-10-13 ユーザー要望）
-            await telegram.send_message(inc.chat_id, t("done"))
+            from v2_app.router import menu
+
+            await telegram.send_message(inc.chat_id, t("done"), reply_markup=menu.start_keyboard())
             return
 
         return
