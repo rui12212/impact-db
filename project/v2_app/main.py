@@ -7,7 +7,7 @@ from typing import Any, Dict
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from v2_app.core import redis_client
+from v2_app.core import redis_client, session
 from v2_app.core.config import TELEGRAM_SECRET_TOKEN, assert_configured
 from v2_app.router import dispatcher
 
@@ -35,6 +35,12 @@ async def startup() -> None:
     assert_configured()
     if not redis_client.ping():
         raise RuntimeError("Redisに繋がらないです")
+
+    # 落ちた保存が残した鍵を外す。残っていると先生が抜け出せない
+    stale = session.clear_stale_save_locks()
+    if stale:
+        log.warning("起動時に残っていた save の鍵を外しました: %d件", stale)
+
     log.info("V2 起動完了")
 
 

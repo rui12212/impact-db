@@ -196,6 +196,32 @@ def has_lock(name: str, telegram_id: int) -> bool:
 
 def release_lock(name: str, telegram_id: int) -> None:
     get_redis().delete(f"lock:{name}:{telegram_id}")
+
+
+def clear_stale_save_locks() -> int:
+    """起動時に、残っている save の鍵を外す。外した数を返す。
+
+    保存は _save_background（プロセスの中の asyncio タスク）が持ち、
+    finally で release_lock する。**プロセスが落ちるとその finally は
+    走らない**ので、鍵は TTL（SAVE_LOCK_TTL=360秒）まで残り続ける。
+
+    鍵が残っている間、_clear_if_idle は「保存中」と見て
+    セッションを消さない（空レコードが書かれるのを防ぐため。1-i）。
+    その結果、/new でも /cancel でも抜け出せず、モードを押しても
+    still_saving で止まる。**先生は最大6分ロックアウトされる。**
+
+    起動時点で保存を持っていたプロセスはもういないので、
+    ここで見つかる save の鍵は必ず死んだ鍵。外して安全。
+
+    ⚠️ **worker が1つであることが前提。** worker を増やすと、
+    別の worker が保存中に持っている鍵まで外してしまい、
+    1-i で塞いだ「空レコードが本番に書かれる」経路が開く（V3 #6）。
+    """
+    r = get_redis()
+    keys = list(r.scan_iter(match="lock:save:*", count=100))
+    if keys:
+        r.delete(*keys)
+    return len(keys)
     
 
 

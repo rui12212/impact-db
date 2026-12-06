@@ -23,6 +23,9 @@ from typing import Any, Dict, List, Optional
 # クメール語は後から差し替えてよい（照合に使わない）
 H_RESEARCH = "Research question for this month"
 H_AI_SUMMARY = "AI summary of your learning"
+# 🔴 置き場所は **AI summary の下、Daily reflections の上**（2026-12-07決定）。
+# → .claude/topics/v3/quick-notes.md §7
+H_QUICK_MEMO = "Quick Memo"
 H_DAILY = "Daily reflections"
 H_FOCUS = "How your focus has shifted"
 H_TIMELINE = "Reflection timeline"
@@ -35,6 +38,7 @@ H_PRACTICE = "Practice examples"
 KM = {
     H_RESEARCH: "សំណួរស្រាវជ្រាវសម្រាប់ខែនេះ",
     H_AI_SUMMARY: "សេចក្តីសង្ខេបនៃការសិក្សារបស់អ្នកដោយ AI",
+    H_QUICK_MEMO: "កំណត់ត្រាលឿន",
     H_DAILY: "ការឆ្លុះបញ្ចាំងប្រចាំថ្ងៃ",
     H_FOCUS: "ចំណុចផ្តោតរបស់អ្នកបានផ្លាស់ប្តូរយ៉ាងណា",
     H_TIMELINE: "កាលប្បវត្តិនៃការឆ្លុះបញ្ចាំង",
@@ -43,6 +47,21 @@ KM = {
     H_COMPARE: "ប្រៀបធៀបមតិយោបល់របស់អ្នក",
     H_PRACTICE: "ឧទាហរណ៍នៃការអនុវត្ត",
 }
+
+# Quick Memo の注記（2026-12-07追加）。
+#
+# 🔴 **直近1週間しか出ないことを必ず伝える。** ビューを `past_week` で
+# 絞っているので、1週間たつと画面から消える。データは残っているが
+# マイページからは見えないため、書かないと**先生が「消えた」と思う。**
+MEMO_RECENT_EN = (
+    "Only the memos from the last 7 days are shown here. "
+    "Older ones are kept in the Quick Memo database."
+)
+# 仮訳（開発側）。§11 の対照表が届いたら差し替える
+MEMO_RECENT_KM = (
+    "បង្ហាញតែកំណត់ត្រាក្នុងរយៈពេល ៧ ថ្ងៃចុងក្រោយ។ "
+    "កំណត់ត្រាមុននោះត្រូវបានរក្សាទុកក្នុងទិន្នានុក្រម Quick Memo។"
+)
 
 # ------------------------------------------------- スクールページの見出し
 #
