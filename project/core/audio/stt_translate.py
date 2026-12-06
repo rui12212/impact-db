@@ -45,18 +45,65 @@ def oai_transcribe(file_path: str, description: Optional[str]=None) -> str:
     return full_text #0.9
 
 
-def oai_translate_km_to_en(text:str) -> str:
+# 英訳のプロンプト（2026-12-07 全面改訂）。
+#
+# 🔴 **元は `'you translate khmer to clear Eng'` の1行だけだった。**
+# 「訳すものが無い時」を指示していなかったため、クメール語が無いと
+# **「翻訳すべきクメール語がありません」のような説明文**が返り、
+# それが Notion の Memo_eng に入った（2026-12-07 実機で発生）。
+#
+# 🔴 **本来は英訳を1か所に集めるべき。** いま V2 の翻訳は
+# ここ（OpenAI）と v2_app/core/stt_gemini.py の translate_to_en（Gemini）の
+# **2経路に分かれていて、同じ指示を2か所で書いている。**
+# あちらは同じ罠を2回踏んで（2026-10-26 / 2026-11-23）直したのに、
+# その学びがここに反映されていなかった。**これは意図ではなく負債。**
+# → 一本化は .claude/topics/v3/v3-todo.md #11
+_SYSTEM_TRANSLATE_EN = """You return a teacher's classroom note in English.
+
+Follow exactly two rules:
+1. Any part that is NOT English -- usually Khmer, sometimes Japanese --
+   translate it into English.
+2. Any part that is already English -- copy it through unchanged.
+
+Return nothing but the result of those two rules.
+- No preamble, no explanation, no notes, no quotes, no apology.
+- Never add a sentence about what you did or did not translate.
+  If the whole note is already English, just copy it through (rule 2).
+- Do not summarise, shorten or rephrase. Translate everything.
+- Keep the original order, line breaks, and section headings
+  such as [Typed] and [Voice].
+"""
+
+
+def oai_translate_km_to_en(text: str) -> str:
+    """英語以外を英訳する。英語はそのまま残す。
+
+    🔴 **必ず文字列を返す。** 全部英語ならルール2で素通しされ、
+    同じ文が返る。失敗したら元のテキストを返す。
+
+    ⚠️ **「訳すものが無い時に None を返す」は入れていない**（2026-12-07 判断）。
+    余計な説明文が入るのが問題だったが、それはプロンプトで直った。
+    None を足すと返り値が3通りになり、呼び出し元ごとに解釈を分ける
+    必要が出る。**素通しで十分。**
+
+    ⚠️ **名前に km が入っているが、クメール語専用ではない。**
+    日本語が混ざることもある（V2 の打ち込みがここを通る）。
+    名前は呼び出し元と揃えるために変えていない。
+    """
+    if not text or not text.strip():
+        return text
     try:
         msgs = [
-            {'role': 'system', 'content': 'you translate khmer to clear Eng'},
-            {'role': 'user', 'content': text}
+            {"role": "system", "content": _SYSTEM_TRANSLATE_EN},
+            {"role": "user", "content": text},
         ]
-
-        r= oai.chat.completions.create(model='gpt-5-mini',messages=msgs)
-        en = r.choices[0].message.content.strip()
-        return en
+        r = oai.chat.completions.create(model="gpt-5-mini", messages=msgs)
+        return (r.choices[0].message.content or "").strip() or text
     except Exception as e:
+        # ⚠️ **元のテキストを返す。** 以前は return が無く **None が返って**
+        # いて、「失敗」と「訳すものが無い」が区別できなかった
         log.warning(f"OpenAI Translate failed: {e}")
+        return text
 
 
 def portfolio_translate_note_km_to_en(text:str,model:str) -> str:

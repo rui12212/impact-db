@@ -569,7 +569,8 @@ async def handle(
 
     if session.get_session(route, inc.telegram_id) is None:
         log.info("セッションが無い route=%s", route)
-        await telegram.send_message(inc.chat_id, t("no_session"))
+        from v2_app.router import menu
+        await telegram.send_message(inc.chat_id, t("no_session"), reply_keyboard=menu.start_keyboard())
         session.clear_route(inc.telegram_id)
         return
 
@@ -856,6 +857,7 @@ async def _save(
     slack_head: Optional[Callable] = None,
     before_save: Optional[Callable] = None,
     after_save: Optional[Callable] = None,
+    done_markup: Optional[dict] = None,
 ) -> None:
     """保存する。**先生にはすぐ「保存しました」を返し、処理は裏で走らせる。**
 
@@ -890,7 +892,7 @@ async def _save(
         # 押したボタンを消す。あとから押し直せないように
         await telegram.edit_message_text(inc.chat_id, inc.message_id, done)
     else:
-        await telegram.send_message(inc.chat_id, done)
+        await telegram.send_message(inc.chat_id, done, reply_markup=done_markup)
 
     # --- 残りは裏で ---
     task = asyncio.create_task(

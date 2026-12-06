@@ -46,6 +46,7 @@ from v2_app.core import page_layout as pl
 from v2_app.core.config import (
     DB_DAILY_LEARNING,
     DB_LESSON_STUDY_REFLECTION,
+    DB_MEMO,
     DB_PRACTICE_EXAMPLE,
     DB_RESEARCH_QUESTION,
     DB_SCHOOL_MEMBER,
@@ -176,6 +177,42 @@ async def append(page_id: str, blocks: List[dict]) -> None:
     await get_notion().blocks.children.append(block_id=page_id, children=blocks)
 
 
+async def append_after(page_id: str, blocks: List[dict], after: str) -> None:
+    """**既存ブロックの直後**に挿す（2026-12-07追加）。
+
+    Quick Memo を**ページの真ん中**（AI summary の下、Daily reflections の上）
+    に入れるために必要。末尾に足すだけでは置き場所が合わない。
+    """
+    await get_notion().blocks.children.append(
+        block_id=page_id, children=blocks, after=after
+    )
+
+
+async def block_before_heading(page_id: str, english: str) -> Optional[str]:
+    """その見出しの**1つ前**のブロックの id。見つからなければ None。
+
+    ⚠️ 返すのが「前」なのは、`append_after` が**直後**に挿すから。
+    見出し自身の id を渡すと、見出しの**下**に入ってしまう。
+
+    ⚠️ 照合は英語の先頭一致（page_layout の契約）。クメール語は見ない。
+    """
+    res = await get_notion().blocks.children.list(block_id=page_id, page_size=100)
+    prev: Optional[str] = None
+    for block in res.get("results", []):
+        if pl.heading_text(block).startswith(english):
+            return prev
+        prev = block["id"]
+    return None
+
+
+async def has_heading(page_id: str, english: str) -> bool:
+    """その見出しが既にあるか。**冪等にするための確認。**"""
+    res = await get_notion().blocks.children.list(block_id=page_id, page_size=100)
+    return any(
+        pl.heading_text(b).startswith(english) for b in res.get("results", [])
+    )
+
+
 async def clear_children(page_id: str) -> int:
     """ページの中身を全部消す。--rebuild のときだけ呼ぶ。
 
@@ -207,11 +244,21 @@ async def prop_ids(c: httpx.AsyncClient, ds_id: str) -> Dict[str, str]:
     return {k: v["id"] for k, v in res.json()["properties"].items()}
 
 
-def gallery_card(props: Dict[str, str], *show: str) -> dict:
+def gallery_card(
+    props: Dict[str, str],
+    *show: str,
+    cover: Optional[str] = None,
+    cover_property: str = "",
+) -> dict:
     """ギャラリーのカードに出すプロパティを決める configuration。
 
     タイトルの下に日付などを並べられる。1枚のカードを見れば
     「何を・いつ」が分かる（2026-10-13 ユーザー要望）。
+
+    `cover` を渡すとカードプレビュー（カードの絵）を指定する。
+      "page_cover"   … ページのカバー画像。**写真のタイルになる**
+      "page_content" … 本文の最初の画像
+      "property"     … ファイル系プロパティの画像（別途 property_id が要る）
 
     ⚠️ **書かなかったプロパティは visible:false になる。**
     配列は全置き換えなので、タイトル（property_id は "title"）も
@@ -219,6 +266,24 @@ def gallery_card(props: Dict[str, str], *show: str) -> dict:
 
     ⚠️ キーは `properties`。`visible_properties` や `card_properties`
     でも **200が返るが黙って無視される**（2026-10-13に実測）。
+
+    🔴 **カードプレビューのキーは `cover`**（2026-12-07 実測）。
+    `card_preview` / `card_cover` / `preview` / `card_size` / `show_cover`
+    はすべて **200 を返して黙って無視された。**
+    探し方: わざと不正な値（`cover: 12345`）を送ると、知っているキーなら
+    Notion が **「should be `"page_cover"`, `"page_content"`, or `"property"`」**
+    と正しい形を教えてくれる。知らないキーは 200 で無視される。
+    **読み戻して configuration に入っているかを必ず確認すること。**
+
+    🔴 **`cover="property"` には `cover_property` が必須**（2026-12-07 実測）。
+    内側のキーは **`property_id`。**
+      ・`property` と書いた      → **400 ではなく黙って `page_content` に降格**
+      ・`property_id` を省いた   → 同じく `page_content` に降格
+    どちらも 200 が返るので、**送った形で安心してはいけない。**
+
+    ⚠️ `prop_ids` が返す id は **URL エンコードされている**（`Image` は
+    `%5Dje%3B`）。そのまま送ってよく、Notion 側は `]je;` に戻して保存する。
+    読み戻しの値と比べる時は `unquote` しないと一致しない。
     """
     items = [{"property_id": "title", "visible": True}]
     for name in show:
@@ -227,7 +292,22 @@ def gallery_card(props: Dict[str, str], *show: str) -> dict:
             items.append({"property_id": pid, "visible": True})
         else:
             log.warning("カードに出せない（プロパティが無い）: %s", name)
-    return {"type": "gallery", "properties": items}
+
+    conf: Dict[str, Any] = {"type": "gallery", "properties": items}
+    if cover:
+        conf["cover"] = {"type": cover}
+        if cover == "property":
+            pid = props.get(cover_property)
+            if pid:
+                conf["cover"]["property_id"] = pid
+            else:
+                # id が無いまま送ると page_content に黙って降格するので送らない
+                log.warning(
+                    "カードプレビューに使えない（プロパティが無い）: %s",
+                    cover_property,
+                )
+                conf.pop("cover")
+    return conf
 
 
 async def make_view(
@@ -255,6 +335,10 @@ async def make_view(
     if sorts:
         body["sorts"] = sorts
 
+    # 🔴 **位置は指定できない**（2026-12-07 実測）。`child_database` ブロックは
+    # **必ずページの末尾に生える。** `after` を4通りの置き方で試して、
+    # どれも効かないことを確認した（quick_memo_section のコメントに一覧）。
+    # ブロックを移動する API も無い。並び順を変えたければ `--rebuild`
     res = await c.post(f"{API}/views", json=body)
     if res.status_code < 300:
         return
@@ -270,6 +354,103 @@ async def make_view(
     res = await c.post(f"{API}/views", json=body)
     if res.status_code >= 300:
         log.warning("フォールバックも失敗 %s", name)
+
+
+# --------------------------------------------------- Quick Memo のセクション
+
+QUICK_MEMO_VIEW = "Quick memo"
+
+
+async def quick_memo_section(
+    c: httpx.AsyncClient,
+    page_id: str,
+    ds_memo: str,
+    p_memo: Dict[str, str],
+    user_id: str,
+) -> None:
+    """Quick Memo のセクションを作る。
+
+    🔴 **build()（新しい先生）と後挿し（既存の先生）の両方から呼ぶ。**
+    ビューの設定を2か所に書くと、片方だけ直る事故が起きる。
+
+    設計 → .claude/topics/v3/quick-notes.md §7
+
+    ⚠️ **リンクドビューであって、文字の書き込みではない。** 一度作れば
+    新しいメモは Notion が自動で出すので、以降このコードは動かない。
+    AI summary（夜のバッチが本文を書き換える）とは別の方式。
+
+    🔴 **`after` は受け取らない**（2026-12-07 実測で削除）。
+    `child_database` ブロックは **必ずページの末尾に生える。** 位置を指定する
+    手段が無いことを4通り試して確認した:
+      ・トップレベルの `after`                  → 200 だが末尾
+      ・`create_database.after`                 → 200 だが末尾
+      ・`create_database.parent.after`          → 200 だが末尾
+      ・`create_database.parent.type=block_id`  → **400**「page_id であるべき」
+    ブロックを移動する API も無い（`PATCH /v1/blocks` は中身だけ）。
+
+    → **見出しもギャラリーも末尾に置く。** 離れている方が悪い。
+    設計どおりの位置は、A-26 の後に `--rebuild` を1回流して揃える
+    （`build()` には正しい順で入れてある）→ quick-notes.md §7-1
+    """
+    # 🔴 **Teacher かつ 直近7日。** this_week は使わない（週明けに空になる）
+    mine_recent = {
+        "and": [
+            {"property": "Teacher", "relation": {"contains": user_id}},
+            {"property": "Date", "date": {"past_week": {}}},
+        ]
+    }
+
+    blocks = [
+        divider(),
+        h1(pl.label(pl.H_QUICK_MEMO)),
+        # 🔴 直近1週間しか出ないことを必ず伝える。書かないと
+        # 「先週のメモが消えた」と思われる
+        callout(f"{pl.MEMO_RECENT_EN}\n{pl.MEMO_RECENT_KM}", "🗂"),
+    ]
+    await append(page_id, blocks)
+
+    await make_view(
+        c, page_id, ds_memo, QUICK_MEMO_VIEW, "gallery",
+        # ⚠️ Title が**日時**なので Date は出さない（同じものが2行並ぶ）。
+        #
+        # 🔴 **カードの絵は `Image` プロパティから取る**（2026-12-07 実機確認）。
+        # `page_cover` ではない。レコードのカバーは after_save が入れていて
+        # 設定自体は効いているが、**`Image` を直に指す方が良い**:
+        #   ・after_save のカバー設定の成否に左右されない
+        #   ・**カバーを入れていない過去のメモにも効く**
+        configuration=gallery_card(
+            p_memo, "Memo_org", cover="property", cover_property="Image"
+        ),
+        filter_=mine_recent,
+        sorts=[{"property": "Date", "direction": "descending"}],
+        fallback="list",
+    )
+
+
+async def ensure_quick_memo(page_id: str, user_id: str) -> bool:
+    """既存のマイページに Quick Memo を**無ければ1回だけ**足す。
+
+    返り値: 足したか（False = 既にあった／作れなかった）
+
+    🔴 **`--rebuild` は使わない。** あれは子ブロックを全削除するので、
+    未移行の授業研究レコードの**カード本文が空になって見える**
+    （データは Comment に残るが表示されない）。→ §7-6
+
+    ⚠️ 保存のたびに呼ばれる。**既にあれば Notion の呼び出し1回で帰る。**
+    """
+    if await has_heading(page_id, pl.H_QUICK_MEMO):
+        return False
+
+    # 🔴 **末尾に足す**（2026-12-07）。ギャラリーの位置を指定できないので、
+    # 見出しだけ真ん中に入れると**離れて見える。** 揃えるのは
+    # A-26 の後の `--rebuild` で → quick-notes.md §7-1
+    async with httpx.AsyncClient(timeout=60, headers=_headers()) as c:
+        ds_memo = await data_source_id(c, DB_MEMO)
+        p_memo = await prop_ids(c, ds_memo)
+        await quick_memo_section(c, page_id, ds_memo, p_memo, user_id)
+
+    log.info("Quick Memo のセクションを足した page=%s", page_id)
+    return True
 
 
 # ------------------------------------------------------------- 先生を集める
@@ -375,8 +556,10 @@ async def build(page_id: str, teacher: Dict[str, Any], school_name: str) -> None
         ds_daily = await data_source_id(c, DB_DAILY_LEARNING)
         ds_lsr = await data_source_id(c, DB_LESSON_STUDY_REFLECTION)
         ds_practice = await data_source_id(c, DB_PRACTICE_EXAMPLE)
+        ds_memo = await data_source_id(c, DB_MEMO)
         p_lsr = await prop_ids(c, ds_lsr)
         p_daily = await prop_ids(c, ds_daily)
+        p_memo = await prop_ids(c, ds_memo)
 
         # --- ヘッダー ---
         header = [para(rt(teacher["name"], bold=True))]
@@ -408,6 +591,18 @@ async def build(page_id: str, teacher: Dict[str, Any], school_name: str) -> None
             callout(pl.PLACEHOLDER_KM, "✨", "blue_background"),
             quote(rt("— from your own records", color="gray", italic=True)),
         ])
+
+        # --- Quick Memo ---
+        # 🔴 **AI summary の下、Daily reflections の上**（2026-12-07決定）。
+        #
+        # ⚠️ ここで設計どおりの位置に入るのは、**順番に組み立てているから。**
+        # `child_database` は必ず「ページの末尾」に生えるが、この時点の
+        # 末尾は AI summary の直後なので、狙った位置と一致する。
+        # 🔴 **既存ページへの後挿し（ensure_quick_memo）では同じ手が使えない。**
+        # あちらは末尾に置く → quick-notes.md §7-1
+        #
+        # 後挿しと同じ関数を呼ぶ。ビューの設定を2か所に書かないため
+        await quick_memo_section(c, page_id, ds_memo, p_memo, user_id)
 
         # --- 日々の振り返り ---
         # ⚠️ 見出しの直後の paragraph がキーワードの行。バッチが書き換える
