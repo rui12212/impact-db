@@ -68,19 +68,30 @@ def _plain(prop: Optional[dict]) -> str:
 
 
 def _summary_is_broken(summary: str, note: str) -> bool:
-    """Summary が make_summary の fallback のままか。
+    """Summary を作り直すべきか。**2通りの壊れ方がある。**
 
-    🔴 **空かどうかでは判定できない。** fallback は文字列を返すので、
-    Notion 上は埋まって見える。`summarize.make_summary` の
-    `fallback = (body[:30] or "(untitled)")` と**同じ式**で突き合わせる。
+    ① **fallback のまま**（LLM が落ちていた期間）
+       🔴 空かどうかでは判定できない。fallback は文字列を返すので、
+       Notion 上は埋まって見える。`summarize.make_summary` の
+       `fallback = (body[:30] or "(untitled)")` と**同じ式**で突き合わせる。
+
+    ② 🔴 **本文と違う言語で書かれている**（2026-12-17 追加）
+       `aaa` / `today excited` という英語の本文に対して
+       **ベンガル語・韓国語・中国語**の見出しが作られ、本番に3件入った。
+       文字体系を比べれば LLM を使わずに見抜ける（`lang.adds_script`）。
 
     ⚠️ ここを緩めると、**正しく付いている要約まで作り直す**ことになる。
+    だから `shares_script` は、どちらかが数字・記号だけなら True を返す。
     """
+    from v2_app.core import lang
+
     if not summary:
         return True
     if summary == "(untitled)":
         return True
-    return bool(note) and summary == note[:30]
+    if bool(note) and summary == note[:30]:
+        return True
+    return bool(note) and lang.adds_script(summary, note)
 
 
 async def _records(db_id: str, since: str, until: Optional[str]) -> List[dict]:
