@@ -623,7 +623,16 @@ async def build(page_id: str, teacher: Dict[str, Any], school_name: str) -> None
         await append(page_id, [divider(), h1(pl.label(pl.H_TIMELINE))])
         await make_view(
             c, page_id, ds_daily, "Timeline", "gallery",
-            configuration=gallery_card(p_daily, "Date"),
+            # 🔴 **写真を主役にする**（2026-12-17。Quick Memo と同じ作り）。
+            # カードの絵は `Image` プロパティから取る。`page_cover` では
+            # **設定が通っても Notion が描かない**（→ quick-notes.md §7-5）。
+            #
+            # ⚠️ **写真が無い記録は絵が空になる。** それで構わない
+            # （2026-12-17 ユーザー判断）。文字は Title（= Summary）と
+            # Date が出るので、カードとしては成立する
+            configuration=gallery_card(
+                p_daily, "Date", cover="property", cover_property="Image"
+            ),
             filter_=mine,
             sorts=[{"property": "Date", "direction": "descending"}],
             fallback="list",
