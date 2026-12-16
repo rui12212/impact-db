@@ -122,20 +122,47 @@ def tunnel_url() -> Optional[str]:
     return None
 
 
+def resolves_publicly(host: str) -> bool:
+    """公開リゾルバに直接聞く。引けたら True。
+
+    🔴 **`socket.getaddrinfo` を使ってはいけない**（2026-12-17 に判明）。
+    あれは**この端末のリゾルバ**に聞く。手元の Mac では
+    `*.trycloudflare.com` が**どのサブドメインでも NXDOMAIN** になり、
+    公開 DNS には載っているのに永遠に「載っていない」と判定された。
+      ・`zzz-test-abc.trycloudflare.com` すら引けない（ワイルドカードなのに）
+      ・一方 `nslookup <host> 1.1.1.1` は 104.16.230.132 を返した
+    そのせいで**トンネルを作り直し続ける**という詰み方をした。
+
+    ⚠️ **問われているのは Telegram 側が引けるかどうか**であって、
+    こちらが引けるかではない。だから**公開リゾルバに聞く。**
+    DNS over HTTPS なので増える依存は無い（標準ライブラリだけ）。
+    """
+    url = (
+        "https://cloudflare-dns.com/dns-query"
+        f"?name={urllib.parse.quote(host)}&type=A"
+    )
+    req = urllib.request.Request(url, headers={"Accept": "application/dns-json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as res:
+            body = json.loads(res.read().decode())
+    except Exception:
+        return False
+    # Status 0 = NOERROR。Answer に A レコードが入っていれば載っている
+    return body.get("Status") == 0 and bool(body.get("Answer"))
+
+
 def wait_for_dns(host: str) -> bool:
-    """🔴 ホスト名が DNS に載るまで待つ。**setWebhook の前に必ず通す。**
+    """🔴 ホスト名が公開 DNS に載るまで待つ。**setWebhook の前に必ず通す。**
 
     載る前に Telegram へ渡すと、向こうの DNS が「存在しない」を
     キャッシュして、**そのホスト名では以後ずっと失敗する。**
     """
     print(f"DNS に載るのを待っています（{host}）…")
     for i in range(DNS_TRIES):
-        try:
-            socket.getaddrinfo(host, 443)
+        if resolves_publicly(host):
             print(f"  載りました（約 {int(i * DNS_WAIT)} 秒）")
             return True
-        except socket.gaierror:
-            time.sleep(DNS_WAIT)
+        time.sleep(DNS_WAIT)
     print("  🔴 載りませんでした。もう一度実行して新しいホスト名を取ってください。")
     return False
 
