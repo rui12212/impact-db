@@ -17,10 +17,25 @@ MAX_KEYWORDS = 5
 MAX_KEYWORD_CHARS = 30
 
 
+# 🔴 **「判らない時どうするか」を必ず書く**（2026-12-17 追加）。
+# 以前は `Reply in the SAME language as the input.` だけだった。
+# 入力が短いと（`aaa` / `today excited` / `students talk a ot`）、
+# モデルが入力言語を決めきれず **ベンガル語・韓国語・中国語**の
+# 見出しを返した。それが本番の Notion に3件入った。
+#
+# ⚠️ **同じ入力で結果が揺れる。** 同じ記録が下見では英語、本実行では
+# 韓国語になった。だから「たまたま」では済ませられない。
+#
+# ⚠️ 先生が使うのは km / ja / en の3つだけ（lang.SUPPORTED）。
+# 文字起こしの見張り（lang.looks_unsupported）と同じ前提を、
+# ここでも**プロンプトに書いて**おく。
 SYSTEM_SUMMARY = """You write a very short heading for a teacher's reflection.
 
 Rules:
 - Reply in the SAME language as the input.
+- The input is Khmer, Japanese or English. Never reply in any other
+  language. If the input is too short or unclear to tell which of the
+  three it is, reply in English.
 - Format: "<subject or activity> / <what it was about>"
 - 20 characters or fewer if possible. One line.
 - Output ONLY the heading. No quotes, no explanation.

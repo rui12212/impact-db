@@ -122,3 +122,52 @@ def looks_unsupported(text: str) -> bool:
     if not text:
         return False
     return bool(_THAI.search(text))
+
+
+# 文字体系の見分け（2026-12-17追加）。
+# ⚠️ **かなと漢字は1つの組にする。** 漢字だけの日本語（「学習記録」など）と
+# かな混じりの日本語を**別物と判定してしまう**ため。
+# その代わり「日本語の本文に中国語の見出し」は見抜けない。
+# 🔴 **誤検知で正しい見出しを作り直す方が害が大きい**ので、こちらを採る。
+_SCRIPTS = {
+    "latin":      re.compile(r"[A-Za-z]"),
+    "cjk":        re.compile(r"[぀-ヿ一-鿿]"),
+    "khmer":      re.compile(r"[ក-៿]"),
+    "hangul":     re.compile(r"[가-힯]"),
+    "thai":       re.compile(r"[฀-๿]"),
+    "bengali":    re.compile(r"[ঀ-৿]"),
+    "devanagari": re.compile(r"[ऀ-ॿ]"),
+    "arabic":     re.compile(r"[؀-ۿ]"),
+    "cyrillic":   re.compile(r"[Ѐ-ӿ]"),
+}
+
+
+def scripts(text: str) -> set:
+    """その文に出てくる文字体系の名前。数字と記号だけなら空。"""
+    return {name for name, rx in _SCRIPTS.items() if rx.search(text or "")}
+
+
+def adds_script(text: str, source: str) -> bool:
+    """`text` が `source` に無い文字体系を持ち込んでいるか（2026-12-17追加）。
+
+    🔴 **使い所: LLM が「入力と同じ言語で返す」を守ったかの検算。**
+    2026-12-17、`aaa` / `today excited` という英語の本文に対して
+    **ベンガル語・韓国語・中国語**の見出しが作られ、本番に3件入った。
+    文字体系を比べるだけで、LLM を使わずに見抜ける。
+
+    🔴 **「共有しているか」で見てはいけない。** 見出しは本文の単語を
+    そのまま拾うので、`AAA / অনুশীলন` のように**ラテン文字を含んだまま
+    別の文字体系が混ざる。** 共有を条件にすると、これが素通りする
+    （2026-12-17 に実際にすり抜けた）。
+
+    ⚠️ **ラテン文字が増えるのは許す。** 先生は固有名詞や教科名を
+    英語で書くので（`Math / ការបង្រៀន`）、ラテン文字の追加を
+    不一致と呼ぶと**正しい見出しを壊す。**
+
+    ⚠️ **source が数字・記号だけなら False。** 比べようがないものを
+    「不一致」と呼ばない。
+    """
+    src = scripts(source)
+    if not src:
+        return False
+    return bool(scripts(text) - src - {"latin"})
