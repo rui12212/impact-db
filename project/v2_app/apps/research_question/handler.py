@@ -39,6 +39,10 @@ async def _clear_current(teacher_page_id: str) -> int:
 
 
 async def before_save(inc: Incoming, user: Dict[str, Any]) -> None:
+    if not base._filled(ROUTE, inc.telegram_id).get("rq"):
+        log.warning("問いが空なので Is Current を変えない telegram_id=%s", inc.telegram_id)
+        return
+
     teacher_page_id = user.get("notion_page_id")
 
     if teacher_page_id:
@@ -93,5 +97,6 @@ async def handle(inc: Incoming, user: Dict[str, Any]) -> None:
         # なって捨てられる**（base.py:717）。Notion にもマイページにも
         # 届かないのに、先生の時間とLLMの費用を使っていた。
         # ⚠️ 復活させるかは先方に確認する → .claude/topics/v3/v3-todo.md
+        accumulate="rq",
         followup=False,
     )
